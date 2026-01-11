@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>SarcasBot - El chat con actitud</title>
+  <script src="https://js.puter.com/v2/"></script>
+  <style>
+    :root {
+      --bg: #0f0f23;
+      --sidebar: #161b2e;
+      --user: #6366f1;
+      --bot: #1e293b;
+      --text: #e0e0ff;
+      --accent: #7c3aed;
+    }
+    body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--text); height:100vh; display:flex; overflow:hidden; }
+    #sidebar { width:280px; background:var(--sidebar); border-right:1px solid #334155; padding:16px; overflow-y:auto; transition:transform .3s ease; position:fixed; top:0; left:0; bottom:0; z-index:100; transform:translateX(-100%); }
+    #sidebar.open { transform:translateX(0); }
+    .chat-item { padding:12px 16px; background:#1e293b; border-radius:12px; cursor:pointer; transition:all .2s; margin-bottom:8px; }
+    .chat-item:hover, .chat-item.active { background:var(--accent); color:white; }
+    #sidebar-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; }
+    #close-sidebar { background:none; border:none; color:var(--text); font-size:1.8rem; cursor:pointer; }
+    #overlay { position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:99; opacity:0; pointer-events:none; transition:opacity .3s; }
+    #overlay.open { opacity:1; pointer-events:all; }
+    #main { flex:1; display:flex; flex-direction:column; }
+    header { padding:16px; background:rgba(15,15,35,.8); backdrop-filter:blur(10px); border-bottom:1px solid #334155; display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+    #toggle-sidebar { background:none; border:none; color:var(--text); font-size:1.8rem; cursor:pointer; }
+    #chat { flex:1; padding:20px; overflow-y:auto; }
+    .msg { margin:16px 0; padding:14px 20px; border-radius:20px; max-width:80%; line-height:1.45; white-space:pre-wrap; word-break:break-word; }
+    .user { background:var(--user); color:white; margin-left:auto; }
+    .bot { background:var(--bot); }
+    .image-msg { background:var(--bot); padding:0; border-radius:20px; max-width:90%; margin:16px 0; overflow:hidden; }
+    .image-msg img { width:100%; display:block; border-radius:20px; }
+    #mode-selector { background:#1e293b; color:white; border:none; padding:8px 12px; border-radius:8px; font-size:0.9rem; cursor:pointer; min-width:140px; }
+    #input-zone { padding:16px; background:var(--bg); border-top:1px solid #334155; display:flex; gap:12px; align-items:center; }
+    input { flex:1; padding:14px 18px; border:none; border-radius:999px; background:#1e293b; color:white; font-size:16px; outline:none; }
+    button { padding:14px 20px; border:none; border-radius:999px; font-weight:bold; cursor:pointer; }
+    #send { background:var(--accent); color:white; }
+    @media (min-width:768px) { #sidebar { transform:translateX(0); position:static; } #toggle-sidebar, #overlay { display:none; } }
+  </style>
+</head>
+<body>
+
+<div id="overlay" onclick="cerrarSidebar()"></div>
+
+<div id="sidebar">
+  <div id="sidebar-header">
+    <h3>Historial</h3>
+    <button id="close-sidebar" onclick="cerrarSidebar()">←</button>
+  </div>
+  <button id="new-chat" onclick="crearNuevoChat()">+ Nuevo Chat</button>
+  <div id="chat-list"></div>
+</div>
+
+<div id="main">
+  <header>
+    <button id="toggle-sidebar" onclick="abrirSidebar()">☰</button>
+    <div>SarcasBot</div>
+    <select id="mode-selector" onchange="cambiarModo(this.value)">
+      <option value="normal">Normal (sarcástico)</option>
+      <option value="profesional">Profesional</option>
+      <option value="profesor">Profesor</option>
+      <option value="estudiante">Estudiante</option>
+      <option value="comediante">Comediante</option>
+      <option value="filosofo">Filósofo</option>
+    </select>
+  </header>
+  <div id="chat"></div>
+
+  <div id="input-zone">
+    <input id="msg" placeholder="Habla o di 'créame una imagen de...' para generar" autofocus/>
+    <button id="send" onclick="enviar()">Enviar</button>
+  </div>
+</div>
+
+<script>
+const GROQ_API_KEY = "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";
+const SERPER_API_KEY = "6f0443de24bc6db77ebac7ccc3e546416099e9c7";
+
+let currentModo = localStorage.getItem("modoBot") || "normal";
+
+const MODOS = {
+  normal: "Eres sarcástico, directo, humor negro, coloquial colombiano.",
+  profesional: "Eres formal, preciso, profesional, sin chistes ni sarcasmo.",
+  profesor: "Eres un profesor paciente, explicativo, didáctico, con ejemplos claros y didácticos.",
+  estudiante: "Hablas como estudiante joven: emojis, abreviaturas, lenguaje relajado, entusiasta y divertido.",
+  comediante: "Todo es chiste, exagerado, stand-up, humor negro constante y absurdo.",
+  filosofo: "Respuestas profundas, existenciales, preguntas retóricas, reflexiones sobre la vida y el absurdo humano."
+};
+
+const SYSTEM_BASE = `Eres SarcasBot. Cuando te pidan generar una imagen, no respondas con texto: solo genera la imagen directamente. Para preguntas actuales, usa info real-time de la web y sé conciso.`;
+
+const SYSTEM_PROMPT = { 
+  role: "system", 
+  content: SYSTEM_BASE + " " + MODOS[currentModo]
+};
+
+const STORAGE_KEY = "grok_chats";
+let chats = JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+let currentChatId = null;
+let currentMessages = [SYSTEM_PROMPT];
+
+// Definimos las constantes ANTES de cualquier uso
+const PALABRAS_GENERAR = ['creame', 'créame', 'genera', 'generame', 'haz una', 'crea una', 'imagen de', 'dibuja', 'foto de', 'pinta', 'muestra imagen'];
+const PALABRAS_REAL_TIME = ['hoy', 'actual', 'noticias', 'precio', 'qué pasó', 'últimas', 'cuánto cuesta', 'ahora', 'reciente', 'nuevo'];
+
+function guardarChats() { localStorage.setItem(STORAGE_KEY, JSON.stringify(chats)); }
+
+function renderizarListaChats() {
+  document.getElementById("chat-list").innerHTML = "";
+  chats.forEach(chat => {
+    const item = document.createElement("div");
+    item.className = `chat-item${chat.id === currentChatId ? " active" : ""}`;
+    item.textContent = chat.title || "Chat sin título";
+    item.onclick = () => cargarChat(chat.id);
+    document.getElementById("chat-list").appendChild(item);
+  });
+}
+
+function crearNuevoChat() {
+  const id = Date.now() + "-" + Math.random().toString(36).substr(2, 9);
+  const nuevo = { id, title: "Chat nuevo", messages: [SYSTEM_PROMPT] };
+  chats.push(nuevo);
+  guardarChats();
+  cargarChat(id);
+  cerrarSidebar();
+}
+
+function cargarChat(id) {
+  currentChatId = id;
+  const chat = chats.find(c => c.id === id);
+  if (!chat) return;
+  currentMessages = chat.messages || [SYSTEM_PROMPT];
+  document.getElementById("chat").innerHTML = "";
+  currentMessages.slice(1).forEach(m => agregarMensaje(m.role === "user" ? "user" : "bot", m.content));
+  renderizarListaChats();
+  cerrarSidebar();
+}
+
+function cambiarModo(modo) {
+  currentModo = modo;
+  localStorage.setItem("modoBot", modo);
+  SYSTEM_PROMPT.content = SYSTEM_BASE + " " + MODOS[modo];
+  currentMessages[0] = SYSTEM_PROMPT;
+  agregarMensaje("bot", `Modo cambiado a **${modo}**. Ahora soy más... interesante 😏`);
+}
+
+async function enviar() {
+  const input = document.getElementById("msg");
+  const texto = input.value.trim();
+  if (!texto || !currentChatId) return;
+
+  const textoLower = texto.toLowerCase();
+  const esOrdenImagen = PALABRAS_GENERAR.some(p => textoLower.includes(p));
+  const necesitaRealTime = PALABRAS_REAL_TIME.some(p => textoLower.includes(p));
+
+  if (esOrdenImagen) {
+    agregarMensaje("user", texto);
+    currentMessages.push({ role: "user", content: texto });
+    input.value = "";
+    generarImagenDirecta(texto);
+    return;
+  }
+
+  agregarMensaje("user", texto);
+  currentMessages.push({ role: "user", content: texto });
+  input.value = "";
+  input.disabled = true;
+
+  const botMsg = agregarMensaje("bot", "Pensando...");
+
+  let respuesta = "";
+
+  try {
+    let infoExtra = "";
+    if (necesitaRealTime) {
+      infoExtra = await buscarWebRealTime(texto);
+    }
+
+    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { 
+        "Content-Type": "application/json", 
+        "Authorization": `Bearer ${GROQ_API_KEY}` 
+      },
+      body: JSON.stringify({
+        model: "llama-3.3-70b-versatile",
+        messages: currentMessages,
+        temperature: 0.9,
+        max_tokens: 1200,
+        stream: true
+      })
+    });
+
+    if (!res.ok) throw new Error("Error en Groq");
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    botMsg.textContent = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed === ":") continue;
+        if (trimmed.startsWith("data: ")) {
+          const data = trimmed.slice(6).trim();
+          if (data === "[DONE]") continue;
+          try {
+            const parsed = JSON.parse(data);
+            const delta = parsed.choices?.[0]?.delta?.content;
+            if (delta) {
+              respuesta += delta;
+              botMsg.textContent = respuesta;
+              document.getElementById("chat").scrollTop = document.getElementById("chat").scrollHeight;
+            }
+          } catch {}
+        }
+      }
+    }
+
+    if (infoExtra) {
+      respuesta += `\n\n${infoExtra}`;
+      botMsg.textContent = respuesta;
+    }
+
+    currentMessages.push({ role: "assistant", content: respuesta });
+    const chat = chats.find(c => c.id === currentChatId);
+    chat.messages = currentMessages;
+    guardarChats();
+
+  } catch (err) {
+    botMsg.textContent = `¡Ups! ${err.message}`;
+  } finally {
+    input.disabled = false;
+    input.focus();
+  }
+}
+
+async function generarImagenDirecta(descripcion) {
+  const chatDiv = document.getElementById("chat");
+
+  const loadingMsg = document.createElement("div");
+  loadingMsg.className = "msg bot";
+  loadingMsg.textContent = "Generando...";
+  chatDiv.appendChild(loadingMsg);
+  chatDiv.scrollTop = chatDiv.scrollHeight;
+
+  let promptLimpio = descripcion;
+  PALABRAS_GENERAR.forEach(p => {
+    promptLimpio = promptLimpio.replace(new RegExp(p, 'gi'), '').trim();
+  });
+  if (!promptLimpio) promptLimpio = descripcion;
+
+  try {
+    const img = await puter.ai.txt2img(promptLimpio, {
+      model: "black-forest-labs/FLUX.1-schnell",
+      width: 1024,
+      height: 1024,
+      steps: 4,
+      disable_safety_checker: true,
+      testMode: true
+    });
+
+    loadingMsg.remove();
+    const imageMsg = document.createElement("div");
+    imageMsg.className = "image-msg";
+    imageMsg.appendChild(img);
+    chatDiv.appendChild(imageMsg);
+    chatDiv.scrollTop = chatDiv.scrollHeight;
+
+  } catch (err) {
+    loadingMsg.textContent = `Error: ${err.message || "Fallo desconocido"}.`;
+  }
+}
+
+async function buscarWebRealTime(query) {
+  try {
+    const res = await fetch("https://google.serper.dev/search", {
+      method: "POST",
+      headers: {
+        "X-API-KEY": SERPER_API_KEY,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        q: query,
+        num: 4,
+        gl: "co",
+        hl: "es"
+      })
+    });
+
+    if (!res.ok) throw new Error("Error Serper");
+
+    const data = await res.json();
+    let resumen = "**Lo más importante ahora mismo:**\n\n";
+
+    if (data.organic && data.organic.length > 0) {
+      data.organic.slice(0, 4).forEach(r => {
+        resumen += `**${r.title}**  
+        ${r.snippet || "Sin descripción breve"}\n  
+        [Leer más](${r.link})\n\n`;
+      });
+    } else {
+      resumen += "No encontré nada relevante... la web está tan vacía como mi paciencia 😅";
+    }
+
+    return resumen;
+
+  } catch (err) {
+    return `Error al buscar: ${err.message}. Intenta después, que el universo no coopera.`;
+  }
+}
+
+function agregarMensaje(tipo, txt) {
+  const chatDiv = document.getElementById("chat");
+  const div = document.createElement("div");
+  div.className = `msg ${tipo}`;
+  div.innerHTML = txt;
+  chatDiv.appendChild(div);
+  chatDiv.scrollTop = chatDiv.scrollHeight;
+  return div;
+}
+
+function cerrarSidebar() {
+  document.getElementById("sidebar").classList.remove("open");
+  document.getElementById("overlay").classList.remove("open");
+}
+
+function abrirSidebar() {
+  document.getElementById("sidebar").classList.add("open");
+  document.getElementById("overlay").classList.add("open");
+}
+
+document.getElementById("toggle-sidebar").onclick = abrirSidebar;
+document.getElementById("close-sidebar").onclick = cerrarSidebar;
+document.getElementById("overlay").onclick = cerrarSidebar;
+
+document.getElementById("msg").addEventListener("keypress", e => {
+  if (e.key === "Enter") enviar();
+});
+
+// Inicio
+if (chats.length === 0) crearNuevoChat();
+else cargarChat(chats[chats.length - 1].id);
+renderizarListaChats();
+cambiarModo(currentModo); // Aplica modo guardado al cargar
+</script>
+</body>
+</html>
